@@ -19,7 +19,8 @@
     │   ├── sample_n20_m4.txt                      # 示例输入实例（n=20, m=4）
     │   └── worst_sjf.txt                          # SJF 最坏情况示例（n=3, m=2）
     └── output/                                    # 固定随机种子 42 导出的参考结果（UTF-8 BOM CSV）
-        ├── experiment_summary.csv                 # 18 组场景矩阵 × 3 策略统计汇总
+        ├── experiment_summary.csv                 # 18 组场景矩阵 × 3 策略统计汇总（当前为 --fast 结果，可用 --medium 刷新）
+        ├── small_scale_opt.csv                    # 8 组小规模实例精确 OPT 对照表
         ├── random_curve_n20.csv                   # n=20 随机搜索收敛曲线（10^5 次迭代对数采样）
         ├── schedule_n500_ljf.csv                  # n=500 代表性实例 LJF 调度明细
         ├── schedule_n500_random.csv               # n=500 代表性实例 Random 调度明细
@@ -59,7 +60,7 @@
 | `--medium` | 以上全部 + 中配档矩阵（180 组 × 10 种子 × $10^4$ 次迭代），并导出 `output/*.csv` |
 | `--max` | 顶配档矩阵（180 组 × 10 种子 × $10^5$ 次迭代），建议在 `Release x64` 下运行 |
 
-> 请在包含 `data/` 的目录（或原工程 `x64/Release/` 目录）下运行，程序会自动定位 `data/` 并输出 CSV 到 `output/`。
+> 请在包含 `data/` 的目录（或 VS 输出目录 `build/x64/Release/`）下运行，程序会自动向上定位 `data/` 并输出 CSV 到同级 `output/`。
 
 ## 输入实例文件格式
 

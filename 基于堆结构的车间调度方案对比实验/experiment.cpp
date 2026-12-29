@@ -1,41 +1,51 @@
 #include "experiment.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <numeric>
 #include <random>
 #include <sstream>
 
 namespace fs = std::filesystem;
 
+// ============================================================
+// 第一部分：文件 IO、路径定位、表格与字符甘特图显示（工程辅助工具）
+// ============================================================
+
+// 向上查找最多 3 级目录，兼容在工程目录或 build/x64/Release 等子目录下运行
 string ResolveInputPath(const string& relPath)
 {
-	if (fs::exists(relPath))
-		return relPath;
-
-	string alt1 = "../../" + relPath;
-	if (fs::exists(alt1))
-		return alt1;
-
-	string alt2 = "../../基于堆结构的车间调度方案对比实验/" + relPath;
-	if (fs::exists(alt2))
-		return alt2;
-
+	const string prefixes[4] = { "", "../", "../../", "../../../" };
+	for (int i = 0; i < 4; i++)
+	{
+		string cand = prefixes[i] + relPath;
+		if (fs::exists(cand))
+			return cand;
+	}
 	return relPath;
 }
 
+// 定位与 data/ 同级的 output/ 目录，若不存在则自动创建
 string PrepareOutputDir()
 {
+	const string prefixes[4] = { "", "../", "../../", "../../../" };
 	string dir = "output";
-	if (!fs::exists("data") && fs::exists("../../data"))
-		dir = "../../output";
+	for (int i = 0; i < 4; i++)
+	{
+		if (fs::exists(prefixes[i] + "data"))
+		{
+			dir = prefixes[i] + "output";
+			break;
+		}
+	}
 	fs::create_directories(dir);
 	return dir;
 }
 
+// 从文本文件读入实例：首行为任务数 n 和设备数 m，后续每行一个非负加工时间 p_i
 bool LoadInstanceFromFile(const string& path, vector<Task>& tasks, int& m)
 {
 	string realPath = ResolveInputPath(path);
@@ -59,79 +69,7 @@ bool LoadInstanceFromFile(const string& path, vector<Task>& tasks, int& m)
 	return true;
 }
 
-static vector<Task> GenerateBalancedTasks(int n, mt19937& rng)
-{
-	uniform_int_distribution<int> dist(1, 100);
-	vector<Task> tasks(n);
-	for (int i = 0; i < n; i++)
-	{
-		tasks[i].id = i + 1;
-		tasks[i].p = (double)dist(rng);
-		tasks[i].priority = 0.0;
-	}
-	return tasks;
-}
-
-static vector<Task> GenerateSkewedTasks(int n, mt19937& rng)
-{
-	uniform_int_distribution<int> smallDist(1, 10);
-	uniform_int_distribution<int> largeDist(80, 100);
-
-	int smallCount = (n * 4) / 5;
-	vector<double> pList(n);
-	for (int i = 0; i < smallCount; i++)
-		pList[i] = (double)smallDist(rng);
-	for (int i = smallCount; i < n; i++)
-		pList[i] = (double)largeDist(rng);
-
-	shuffle(pList.begin(), pList.end(), rng);
-
-	vector<Task> tasks(n);
-	for (int i = 0; i < n; i++)
-	{
-		tasks[i].id = i + 1;
-		tasks[i].p = pList[i];
-		tasks[i].priority = 0.0;
-	}
-	return tasks;
-}
-
-static void CalcStats(const vector<double>& vals, double& outMean, double& outStd, double& outMin, double& outMax)
-{
-	int k = (int)vals.size();
-	if (k == 0)
-	{
-		outMean = outStd = outMin = outMax = 0.0;
-		return;
-	}
-	outMean = 0.0;
-	outMin = vals[0];
-	outMax = vals[0];
-	for (int i = 0; i < k; i++)
-	{
-		outMean += vals[i];
-		if (vals[i] < outMin)
-			outMin = vals[i];
-		if (vals[i] > outMax)
-			outMax = vals[i];
-	}
-	outMean /= k;
-	if (k > 1)
-	{
-		double sq = 0.0;
-		for (int i = 0; i < k; i++)
-		{
-			double d = vals[i] - outMean;
-			sq += d * d;
-		}
-		outStd = sqrt(sq / (k - 1));
-	}
-	else
-	{
-		outStd = 0.0;
-	}
-}
-
+// 统计 UTF-8 字符串在终端中的显示宽度（ASCII 占 1 列，中文占 2 列），仅用于表格对齐
 static int DisplayWidth(const string& s)
 {
 	int w = 0;
@@ -168,6 +106,17 @@ static string PadRight(const string& s, int width)
 	if (w >= width)
 		return s + " ";
 	return s + string(width - w, ' ');
+}
+
+// 时间格式化：整数按整数打印，小数保留 1 位小数
+static string FormatTimeValue(double val)
+{
+	ostringstream oss;
+	if (fabs(val - round(val)) < 1e-6)
+		oss << (long long)llround(val);
+	else
+		oss << fixed << setprecision(1) << val;
+	return oss.str();
 }
 
 void PrintScheduleTable(const ScheduleResult& res, int maxRows)
@@ -238,7 +187,8 @@ void PrintGanttChart(const ScheduleResult& res, int m, const string& title)
 		for (int i = 0; i < (int)byMach[mid].size(); i++)
 		{
 			const ScheduleItem& it = byMach[mid][i];
-			cout << "T" << it.taskId << "(" << (int)round(it.startTime) << "-" << (int)round(it.finishTime) << ")";
+			cout << "T" << it.taskId << "(" << FormatTimeValue(it.startTime)
+				<< "-" << FormatTimeValue(it.finishTime) << ")";
 			if (i + 1 < (int)byMach[mid].size())
 				cout << " -> ";
 		}
@@ -252,7 +202,7 @@ bool WriteScheduleCSV(const string& path, const ScheduleResult& res)
 	if (!fout.is_open())
 		return false;
 
-	// UTF-8 BOM，确保 Excel 打开中文表头不乱码
+	// 写入 UTF-8 BOM 字节头，防止 Windows Excel 直接打开中文表头乱码
 	const unsigned char bom[3] = { 0xEF, 0xBB, 0xBF };
 	fout.write((const char*)bom, 3);
 
@@ -270,12 +220,32 @@ bool WriteScheduleCSV(const string& path, const ScheduleResult& res)
 	return true;
 }
 
+// ============================================================
+// 第二部分：边界退化自检与文本文件实例调度演示
+// ============================================================
+
+// 打印单文件演示的策略对比行（普通辅助函数）
+static void PrintDemoStrategyRow(const string& name, const ScheduleResult& r, double lb, double ms)
+{
+	double normC = (r.avgProcess > 0.0) ? (r.avgFinish / r.avgProcess) : 0.0;
+	double gapLB = (lb > 0.0) ? ((r.cmax - lb) / lb) : 0.0;
+	cout << left << setw(16) << name
+		<< fixed << setprecision(2)
+		<< setw(12) << r.cmax
+		<< setw(12) << r.avgFinish
+		<< setprecision(4)
+		<< setw(14) << normC
+		<< setw(14) << gapLB
+		<< setprecision(3)
+		<< setw(12) << ms << "\n";
+}
+
 bool RunBoundaryTests()
 {
 	cout << "\n========== 1. 边界退化情形自检 ==========\n";
 	bool allPass = true;
 
-	// (1) m = 1 时三种策略结果完全相同，且 Cmax = sum(p_i)
+	// (1) m = 1 退化为单机：三种策略 C_max 均等于 sum(p_i)
 	{
 		vector<Task> tasks = {
 			{ 1, 12.0, 0.0 },
@@ -298,7 +268,7 @@ bool RunBoundaryTests()
 			<< ", 理论 sum(p)=" << sumP << " -> " << (ok ? "PASS" : "FAIL") << "\n";
 	}
 
-	// (2) n <= m 时每台设备至多一个任务，Cmax = max(p_i) = LB
+	// (2) n <= m 时每台设备至多 1 个任务，C_max = max(p_i) = LB
 	{
 		vector<Task> tasks = {
 			{ 1, 14.0, 0.0 },
@@ -332,7 +302,7 @@ bool RunBoundaryTests()
 			<< ", LB=" << lb << " -> " << (ok ? "PASS" : "FAIL") << "\n";
 	}
 
-	// (3) 所有任务加工时间相等时三种策略结果一致
+	// (3) 所有任务加工时间相等时，三种策略总工期与平均完成时间均一致
 	{
 		vector<Task> tasks;
 		for (int i = 1; i <= 7; i++)
@@ -362,7 +332,7 @@ void RunFileScheduleDemo(const string& filePath)
 	int m = 0;
 	if (!LoadInstanceFromFile(filePath, tasks, m))
 	{
-		cout << "读取文件失败: " << filePath << "\n";
+		cout << "读取文件失败: " << filePath << "（请确认文件存在且首行为 n m）\n";
 		return;
 	}
 
@@ -385,24 +355,9 @@ void RunFileScheduleDemo(const string& filePath)
 		<< PadRight("耗时(ms)", 12) << "\n";
 	cout << string(82, '-') << "\n";
 
-	auto printRow = [&](const string& name, const ScheduleResult& r, double ms)
-	{
-		double normC = r.avgFinish / r.avgProcess;
-		double gapLB = (r.cmax - lb) / lb;
-		cout << left << setw(16) << name
-			<< fixed << setprecision(2)
-			<< setw(12) << r.cmax
-			<< setw(12) << r.avgFinish
-			<< setprecision(4)
-			<< setw(14) << normC
-			<< setw(14) << gapLB
-			<< setprecision(3)
-			<< setw(12) << ms << "\n";
-	};
-
-	printRow("SJF (SPT)", sjf, sjf.elapsedMs);
-	printRow("LJF (LPT)", ljf, ljf.elapsedMs);
-	printRow("Random (Best)", rnd.bestResult, rnd.totalElapsedMs);
+	PrintDemoStrategyRow("SJF (SPT)", sjf, lb, sjf.elapsedMs);
+	PrintDemoStrategyRow("LJF (LPT)", ljf, lb, ljf.elapsedMs);
+	PrintDemoStrategyRow("Random (Best)", rnd.bestResult, lb, rnd.totalElapsedMs);
 	cout << "随机搜索 (10种子 x 2000次): 均值=" << fixed << setprecision(2) << rnd.meanCmax
 		<< ", 标准差=" << rnd.stdCmax
 		<< ", 已知最好值命中率=" << setprecision(1) << (rnd.hitRate * 100.0) << "%\n";
@@ -418,11 +373,167 @@ void RunFileScheduleDemo(const string& filePath)
 	PrintScheduleTable(ljf, 25);
 }
 
+// ============================================================
+// 第三部分：数据生成、统计函数、小规模 OPT 对照与 18 组场景矩阵实验
+// ============================================================
+
+// 均衡场景：加工时间 p_i 为 [1, 100] 均匀分布整数
+static vector<Task> GenerateBalancedTasks(int n, mt19937& rng)
+{
+	uniform_int_distribution<int> dist(1, 100);
+	vector<Task> tasks(n);
+	for (int i = 0; i < n; i++)
+	{
+		tasks[i].id = i + 1;
+		tasks[i].p = (double)dist(rng);
+		tasks[i].priority = 0.0;
+	}
+	return tasks;
+}
+
+// 偏态场景：80% 任务均匀分布于 [1, 10]，20% 任务均匀分布于 [80, 100]，并打乱顺序
+static vector<Task> GenerateSkewedTasks(int n, mt19937& rng)
+{
+	uniform_int_distribution<int> smallDist(1, 10);
+	uniform_int_distribution<int> largeDist(80, 100);
+
+	int smallCount = (n * 4) / 5;
+	vector<double> pList(n);
+	for (int i = 0; i < smallCount; i++)
+		pList[i] = (double)smallDist(rng);
+	for (int i = smallCount; i < n; i++)
+		pList[i] = (double)largeDist(rng);
+
+	shuffle(pList.begin(), pList.end(), rng);
+
+	vector<Task> tasks(n);
+	for (int i = 0; i < n; i++)
+	{
+		tasks[i].id = i + 1;
+		tasks[i].p = pList[i];
+		tasks[i].priority = 0.0;
+	}
+	return tasks;
+}
+
+// 计算一组样本的均值、样本标准差、最小值、最大值
+static void CalcStats(
+	const vector<double>& vals,
+	double& outMean,
+	double& outStd,
+	double& outMin,
+	double& outMax
+)
+{
+	int k = (int)vals.size();
+	if (k == 0)
+	{
+		outMean = outStd = outMin = outMax = 0.0;
+		return;
+	}
+	outMean = 0.0;
+	outMin = vals[0];
+	outMax = vals[0];
+	for (int i = 0; i < k; i++)
+	{
+		outMean += vals[i];
+		if (vals[i] < outMin)
+			outMin = vals[i];
+		if (vals[i] > outMax)
+			outMax = vals[i];
+	}
+	outMean /= k;
+	if (k > 1)
+	{
+		double sq = 0.0;
+		for (int i = 0; i < k; i++)
+		{
+			double d = vals[i] - outMean;
+			sq += d * d;
+		}
+		outStd = sqrt(sq / (k - 1));
+	}
+	else
+	{
+		outStd = 0.0;
+	}
+}
+
+// 重复运行确定性策略若干次取平均耗时，消除 Windows 单次微秒级计时抖动
+static double MeasureDeterministicMs(const vector<Task>& tasks, int m, TaskOrder order, int repeats)
+{
+	auto tStart = chrono::steady_clock::now();
+	for (int r = 0; r < repeats; r++)
+		RunSchedule(tasks, m, order);
+	auto tEnd = chrono::steady_clock::now();
+	double totalMs = chrono::duration<double, milli>(tEnd - tStart).count();
+	return totalMs / repeats;
+}
+
+// 输出并写入场景矩阵中某一种策略的汇总统计行（普通辅助函数）
+static void ReportMatrixStrategyRow(
+	ofstream& fsum,
+	const string& distName,
+	int m,
+	int n,
+	const string& stratName,
+	const vector<double>& cmaxVec,
+	const vector<double>& cbarVec,
+	const vector<double>& normVec,
+	const vector<double>& gapVec,
+	const vector<double>& msVec,
+	bool isRandom,
+	double rndBestCmaxMean,
+	double rndBestGapMean,
+	double rndHitMean
+)
+{
+	double mCmax, sCmax, minCmax, maxCmax;
+	double mCbar, mNorm, mGap, sGap, mMs;
+	double tmpStd, tmpMin, tmpMax;
+
+	CalcStats(cmaxVec, mCmax, sCmax, minCmax, maxCmax);
+	CalcStats(cbarVec, mCbar, tmpStd, tmpMin, tmpMax);
+	CalcStats(normVec, mNorm, tmpStd, tmpMin, tmpMax);
+	CalcStats(gapVec, mGap, sGap, tmpMin, tmpMax);
+	CalcStats(msVec, mMs, tmpStd, tmpMin, tmpMax);
+
+	string hitStr = isRandom ? (to_string((int)round(rndHitMean * 100)) + "%") : "-";
+
+	cout << PadRight(distName, 8)
+		<< left << setw(5) << m
+		<< setw(6) << n
+		<< setw(10) << stratName
+		<< fixed << setprecision(2)
+		<< setw(12) << mCmax
+		<< setw(10) << sCmax
+		<< setw(10) << mCbar
+		<< setprecision(3)
+		<< setw(10) << mNorm
+		<< setprecision(4)
+		<< setw(12) << mGap
+		<< setprecision(3)
+		<< setw(10) << mMs
+		<< setw(10) << hitStr << "\n";
+
+	if (fsum.is_open())
+	{
+		fsum << distName << "," << m << "," << n << "," << stratName << ","
+			<< fixed << setprecision(4)
+			<< mCmax << "," << sCmax << "," << minCmax << "," << maxCmax << ","
+			<< mCbar << "," << mNorm << "," << mGap << "," << sGap << ",";
+		if (isRandom)
+			fsum << rndBestCmaxMean << "," << rndBestGapMean << "," << mMs << "," << rndHitMean << "\r\n";
+		else
+			fsum << "-,-," << mMs << ",-\r\n";
+	}
+}
+
 void RunSmallScaleAndWorstCaseAnalysis()
 {
 	cout << "\n========== 3. 小规模精确最优解 OPT 对照与特例分析 ==========\n";
 
-	// 特例 1: m=2, p=[4, 4, 8] 验证 SJF 最坏情况比值 1.5
+	// 特例 A: m=2, p=[4, 4, 8] 验证 SJF 最坏情况比值 1.5
 	{
 		vector<Task> tasks = { { 1, 4.0, 0.0 }, { 2, 4.0, 0.0 }, { 3, 8.0, 0.0 } };
 		double optCmax = 0.0, optAvg = 0.0;
@@ -440,7 +551,7 @@ void RunSmallScaleAndWorstCaseAnalysis()
 		cout << "  结论验证: SJF 工期达到最坏界 1.5 倍 (12 vs 8)；本例两者 C_bar 恰相等，下方多组实例对比将进一步验证“SJF 输了工期、赢了平均完成时间”。\n\n";
 	}
 
-	// 特例 2: m=2, p=[3, 3, 3] 验证 LB 不可达与 LPT/LB 对比
+	// 特例 B: m=2, p=[3, 3, 3] 验证 LB 不可达与 LPT/LB 对比
 	{
 		vector<Task> tasks = { { 1, 3.0, 0.0 }, { 2, 3.0, 0.0 }, { 3, 3.0, 0.0 } };
 		double lb = ComputeLowerBound(tasks, 2);
@@ -456,7 +567,7 @@ void RunSmallScaleAndWorstCaseAnalysis()
 			<< " (超过 7/6, 说明不可用 LB 替代 OPT 验证 LPT 理论界)\n\n";
 	}
 
-	// 8 组小规模随机实例 (n<=8) 精确 OPT 对照
+	// 8 组小规模随机实例 (n <= 8) 精确 OPT 对照，并同步导出 CSV 方便写报告
 	mt19937 gen(42);
 	struct SmallCase
 	{
@@ -477,6 +588,17 @@ void RunSmallScaleAndWorstCaseAnalysis()
 	};
 
 	vector<unsigned int> seeds = { 101, 202, 303, 404, 505, 606, 707, 808, 909, 1010 };
+
+	string outDir = PrepareOutputDir();
+	string optCsvPath = outDir + "/small_scale_opt.csv";
+	ofstream fopt(optCsvPath, ios::binary);
+	if (fopt.is_open())
+	{
+		const unsigned char bom[3] = { 0xEF, 0xBB, 0xBF };
+		fopt.write((const char*)bom, 3);
+		fopt << "实例,设备数m,任务数n,精确OPT,SJF_Cmax,SJF_GapOPT,LJF_Cmax,LJF_GapOPT,"
+			<< "Rnd均值Cmax,Rnd最好Cmax,Rnd最好GapOPT,Rnd命中率,SJF_Cbar,LJF_Cbar\r\n";
+	}
 
 	cout << PadRight("实例", 17)
 		<< PadRight("OPT", 8)
@@ -524,6 +646,16 @@ void RunSmallScaleAndWorstCaseAnalysis()
 			<< fixed << setprecision(2)
 			<< setw(10) << sjf.avgFinish
 			<< setw(10) << ljf.avgFinish << "\n";
+
+		if (fopt.is_open())
+		{
+			fopt << sc.label << "," << sc.m << "," << sc.n << ","
+				<< fixed << setprecision(4)
+				<< optCmax << "," << sjf.cmax << "," << gapSjf << ","
+				<< ljf.cmax << "," << gapLjf << ","
+				<< rnd.meanCmax << "," << rnd.bestResult.cmax << "," << gapRnd << ","
+				<< rnd.hitRate << "," << sjf.avgFinish << "," << ljf.avgFinish << "\r\n";
+		}
 	}
 
 	int k = (int)specs.size();
@@ -532,6 +664,12 @@ void RunSmallScaleAndWorstCaseAnalysis()
 		<< " vs LJF = " << sumLjfCmax / k
 		<< " | SJF 平均 C_bar = " << sumSjfCbar / k
 		<< " vs LJF = " << sumLjfCbar / k << "\n";
+
+	if (fopt.is_open())
+	{
+		fopt.close();
+		cout << "已导出小规模 OPT 对照表: " << optCsvPath << "\n";
+	}
 }
 
 void RunFullExperimentMatrix(int numSeeds, int iterPerSeed, const string& presetName)
@@ -546,10 +684,12 @@ void RunFullExperimentMatrix(int numSeeds, int iterPerSeed, const string& preset
 	{
 		const unsigned char bom[3] = { 0xEF, 0xBB, 0xBF };
 		fsum.write((const char*)bom, 3);
-		fsum << "场景分布,设备数m,任务数n,策略,Cmax均值,Cmax标准差,Cmax最好,Cmax最差,"
-			<< "平均完成时间Cbar,归一化Cbar,相对下界LB间隙均值,单实例耗时ms,随机搜索最优解命中率\r\n";
+		fsum << "场景分布,设备数m,任务数n,策略,Cmax均值,Cmax标准差,Cmax最小,Cmax最大,"
+			<< "平均完成时间Cbar,归一化Cbar,相对下界LB间隙均值,相对下界LB间隙标准差,"
+			<< "随机历次最好Cmax均值,随机历次最好Gap(LB),单实例耗时ms,随机搜索最优解命中率\r\n";
 	}
 
+	// 固定随机种子 42 生成 18 组场景 x 10 组实例，确保跨次运行严格可复现
 	mt19937 gen(42);
 	vector<unsigned int> allSeeds = { 101, 202, 303, 404, 505, 606, 707, 808, 909, 1010 };
 	if (numSeeds < 1)
@@ -602,8 +742,8 @@ void RunFullExperimentMatrix(int numSeeds, int iterPerSeed, const string& preset
 
 				vector<double> sjfCmax(instPerScenario), sjfCbar(instPerScenario), sjfNorm(instPerScenario), sjfGap(instPerScenario), sjfMs(instPerScenario);
 				vector<double> ljfCmax(instPerScenario), ljfCbar(instPerScenario), ljfNorm(instPerScenario), ljfGap(instPerScenario), ljfMs(instPerScenario);
-				vector<double> rndBestCmax(instPerScenario), rndMeanCmax(instPerScenario), rndWorstCmax(instPerScenario);
-				vector<double> rndCbar(instPerScenario), rndNorm(instPerScenario), rndGap(instPerScenario), rndMs(instPerScenario), rndHit(instPerScenario);
+				vector<double> rndMeanCmax(instPerScenario), rndMeanCbar(instPerScenario), rndMeanNorm(instPerScenario), rndMeanGap(instPerScenario);
+				vector<double> rndBestCmax(instPerScenario), rndBestGap(instPerScenario), rndMs(instPerScenario), rndHit(instPerScenario);
 
 				for (int idx = 0; idx < instPerScenario; idx++)
 				{
@@ -615,24 +755,27 @@ void RunFullExperimentMatrix(int numSeeds, int iterPerSeed, const string& preset
 					double detBest = min(sjf.cmax, ljf.cmax);
 					RandomSearchSummary rnd = RunMultiSeedRandomSearch(tasks, m, iterPerSeed, seeds, detBest);
 
+					// 确定性策略单次仅微秒级，重复测 50 次取平均耗时以消除系统调度毛刺
 					sjfCmax[idx] = sjf.cmax;
 					sjfCbar[idx] = sjf.avgFinish;
 					sjfNorm[idx] = sjf.avgFinish / sjf.avgProcess;
 					sjfGap[idx] = (sjf.cmax - lb) / lb;
-					sjfMs[idx] = sjf.elapsedMs;
+					sjfMs[idx] = MeasureDeterministicMs(tasks, m, ORDER_SJF, 50);
 
 					ljfCmax[idx] = ljf.cmax;
 					ljfCbar[idx] = ljf.avgFinish;
 					ljfNorm[idx] = ljf.avgFinish / ljf.avgProcess;
 					ljfGap[idx] = (ljf.cmax - lb) / lb;
-					ljfMs[idx] = ljf.elapsedMs;
+					ljfMs[idx] = MeasureDeterministicMs(tasks, m, ORDER_LJF, 50);
 
-					rndBestCmax[idx] = rnd.bestResult.cmax;
+					// Random 行的 Cmax / Cbar / 归一化Cbar / Gap(LB) 全部严格统一为多种子均值口径
 					rndMeanCmax[idx] = rnd.meanCmax;
-					rndWorstCmax[idx] = rnd.worstCmax;
-					rndCbar[idx] = rnd.bestResult.avgFinish;
-					rndNorm[idx] = rnd.bestResult.avgFinish / rnd.bestResult.avgProcess;
-					rndGap[idx] = (rnd.bestResult.cmax - lb) / lb;
+					rndMeanCbar[idx] = rnd.meanAvgFinish;
+					rndMeanNorm[idx] = rnd.meanAvgFinish / rnd.bestResult.avgProcess;
+					rndMeanGap[idx] = (rnd.meanCmax - lb) / lb;
+					// 历次最好解单独记录，方便在报告中同时汇报“平均表现”与“最好可达值”
+					rndBestCmax[idx] = rnd.bestResult.cmax;
+					rndBestGap[idx] = (rnd.bestResult.cmax - lb) / lb;
 					rndMs[idx] = rnd.totalElapsedMs / numSeeds;
 					rndHit[idx] = rnd.hitRate;
 
@@ -653,79 +796,20 @@ void RunFullExperimentMatrix(int numSeeds, int iterPerSeed, const string& preset
 					}
 				}
 
-				auto reportStrat = [&](
-					const string& stratName,
-					const vector<double>& cmaxVec,
-					const vector<double>& cbarVec,
-					const vector<double>& normVec,
-					const vector<double>& gapVec,
-					const vector<double>& msVec,
-					double bestMeanVal,
-					double worstOverride,
-					double hitMeanVal,
-					bool hasRandomExtras
-				)
-				{
-					double mCmax, sCmax, minCmax, maxCmax;
-					double mCbar, sTmp, mnTmp, mxTmp;
-					double mNorm, mGap, mMs;
-					CalcStats(cmaxVec, mCmax, sCmax, minCmax, maxCmax);
-					CalcStats(cbarVec, mCbar, sTmp, mnTmp, mxTmp);
-					CalcStats(normVec, mNorm, sTmp, mnTmp, mxTmp);
-					CalcStats(gapVec, mGap, sTmp, mnTmp, mxTmp);
-					CalcStats(msVec, mMs, sTmp, mnTmp, mxTmp);
+				double rBestCmaxMean, rBestGapMean, rHitMean;
+				double tmpStd, tmpMin, tmpMax;
+				CalcStats(rndBestCmax, rBestCmaxMean, tmpStd, tmpMin, tmpMax);
+				CalcStats(rndBestGap, rBestGapMean, tmpStd, tmpMin, tmpMax);
+				CalcStats(rndHit, rHitMean, tmpStd, tmpMin, tmpMax);
 
-					double finalMin = minCmax;
-					double finalWorst = maxCmax;
-					if (hasRandomExtras)
-					{
-						finalMin = bestMeanVal;
-						finalWorst = worstOverride;
-					}
-					string hitStr = hasRandomExtras ? (to_string((int)round(hitMeanVal * 100)) + "%") : "-";
-
-					cout << PadRight(distName, 8)
-						<< left << setw(5) << m
-						<< setw(6) << n
-						<< setw(10) << stratName
-						<< fixed << setprecision(2)
-						<< setw(12) << mCmax
-						<< setw(10) << sCmax
-						<< setw(10) << mCbar
-						<< setprecision(3)
-						<< setw(10) << mNorm
-						<< setprecision(4)
-						<< setw(12) << mGap
-						<< setprecision(3)
-						<< setw(10) << mMs
-						<< setw(10) << hitStr << "\n";
-
-					if (fsum.is_open())
-					{
-						fsum << distName << "," << m << "," << n << "," << stratName << ","
-							<< fixed << setprecision(4)
-							<< mCmax << "," << sCmax << "," << finalMin << "," << finalWorst << ","
-							<< mCbar << "," << mNorm << "," << mGap << "," << mMs << ",";
-						if (hasRandomExtras)
-							fsum << hitMeanVal << "\r\n";
-						else
-							fsum << "-\r\n";
-					}
-				};
-
-				double rBestMean, rTmp1, rBestMin, rTmp3;
-				double rTmp2, rWorstMax, rHitMean;
-				CalcStats(rndBestCmax, rBestMean, rTmp1, rBestMin, rTmp3);
-				CalcStats(rndWorstCmax, rTmp2, rTmp1, rTmp3, rWorstMax);
-				CalcStats(rndHit, rHitMean, rTmp1, rTmp2, rTmp3);
-
-				reportStrat("SJF", sjfCmax, sjfCbar, sjfNorm, sjfGap, sjfMs, 0.0, 0.0, 0.0, false);
-				reportStrat("LJF", ljfCmax, ljfCbar, ljfNorm, ljfGap, ljfMs, 0.0, 0.0, 0.0, false);
-				reportStrat("Random", rndMeanCmax, rndCbar, rndNorm, rndGap, rndMs, rBestMin, rWorstMax, rHitMean, true);
+				ReportMatrixStrategyRow(fsum, distName, m, n, "SJF", sjfCmax, sjfCbar, sjfNorm, sjfGap, sjfMs, false, 0.0, 0.0, 0.0);
+				ReportMatrixStrategyRow(fsum, distName, m, n, "LJF", ljfCmax, ljfCbar, ljfNorm, ljfGap, ljfMs, false, 0.0, 0.0, 0.0);
+				ReportMatrixStrategyRow(fsum, distName, m, n, "Random", rndMeanCmax, rndMeanCbar, rndMeanNorm, rndMeanGap, rndMs, true, rBestCmaxMean, rBestGapMean, rHitMean);
 
 				cout << "[进度 " << scenarioIdx << "/" << totalScenarios << "] "
 					<< distName << " m=" << m << " n=" << n << " 完成 (随机历次最好均值="
-					<< fixed << setprecision(2) << rBestMean << ")\n";
+					<< fixed << setprecision(2) << rBestCmaxMean
+					<< ", 最好Gap(LB)=" << setprecision(4) << rBestGapMean << ")\n";
 			}
 		}
 	}
@@ -733,7 +817,7 @@ void RunFullExperimentMatrix(int numSeeds, int iterPerSeed, const string& preset
 	auto matrixEnd = chrono::steady_clock::now();
 	double totalSec = chrono::duration<double>(matrixEnd - matrixStart).count();
 	cout << string(107, '-') << "\n";
-	cout << "注：上表 Gap(LB) = (Cmax - LB) / LB 为相对理论下界的间隙，并非相对最优解 OPT 的间隙。\n";
+	cout << "注：上表 Gap(LB) = (Cmax - LB) / LB 为相对理论下界的间隙，并非相对最优解 OPT 的间隙；Random 行所有均值指标均为多种子均值同口径。\n";
 	cout << "全矩阵 180 组实例总耗时: " << fixed << setprecision(2) << totalSec << " 秒\n";
 
 	if (fsum.is_open())
@@ -742,6 +826,7 @@ void RunFullExperimentMatrix(int numSeeds, int iterPerSeed, const string& preset
 		cout << "已导出统计汇总表: " << summaryPath << "\n";
 	}
 
+	// 代表性实例 n=20 甘特图与 10^5 次迭代对数收敛曲线
 	if (capturedN20)
 	{
 		cout << "\n---------- 代表性实例 (均衡, m=4, n=20, 第1组) 甘特图与收敛曲线 ----------\n";
@@ -779,6 +864,7 @@ void RunFullExperimentMatrix(int numSeeds, int iterPerSeed, const string& preset
 		}
 	}
 
+	// 代表性实例 n=500 调度明细 CSV 导出
 	if (capturedN500)
 	{
 		string pSjf = outDir + "/schedule_n500_sjf.csv";

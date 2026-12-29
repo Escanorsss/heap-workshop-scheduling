@@ -6,10 +6,12 @@
 
 #include "experiment.h"
 #include <iostream>
+#include <sstream>
 #include <string>
 
 using namespace std;
 
+// Windows 控制台切到 UTF-8（代码页 65001），避免中文输出乱码
 static void SetupConsoleUTF8()
 {
 #ifdef _WIN32
@@ -35,14 +37,41 @@ static void PrintMenu()
 	cout << "请选择操作编号: ";
 }
 
+static void PrintUsage()
+{
+	cout << "支持的命令行参数:\n"
+		<< "  --check   运行边界自检 + 示例文件调度 + 小规模 OPT 对照\n"
+		<< "  --fast    以上全部 + 快速演示档矩阵 (5种子 x 10^3次迭代)\n"
+		<< "  --medium  以上全部 + 中配档矩阵 (10种子 x 10^4次迭代，推荐)\n"
+		<< "  --max     仅运行顶配档矩阵 (10种子 x 10^5次迭代，建议 Release)\n"
+		<< "  --help    显示本帮助信息\n";
+}
+
+// 解析菜单输入编号，非法输入返回 -1（避免程序因输错字符崩溃）
+static int ParseMenuChoice(const string& line)
+{
+	istringstream iss(line);
+	int choice = -1;
+	char extra = '\0';
+	if (!(iss >> choice) || (iss >> extra))
+		return -1;
+	return choice;
+}
+
 int main(int argc, char* argv[])
 {
 	SetupConsoleUTF8();
 
+	// 支持命令行参数直跑（方便脚本验证或录演示视频）
 	if (argc > 1)
 	{
 		string arg = argv[1];
-		if (arg == "--check")
+		if (arg == "--help" || arg == "-h")
+		{
+			PrintUsage();
+			return 0;
+		}
+		else if (arg == "--check")
 		{
 			bool ok = RunBoundaryTests();
 			RunFileScheduleDemo("data/sample_n20_m4.txt");
@@ -70,8 +99,15 @@ int main(int argc, char* argv[])
 			RunFullExperimentMatrix(10, 100000, "顶配档");
 			return 0;
 		}
+		else
+		{
+			cout << "未知参数: " << arg << "\n";
+			PrintUsage();
+			return 1;
+		}
 	}
 
+	// 交互式菜单主循环
 	while (true)
 	{
 		PrintMenu();
@@ -81,16 +117,7 @@ int main(int argc, char* argv[])
 		if (choiceLine.empty())
 			continue;
 
-		int choice = -1;
-		try
-		{
-			choice = stoi(choiceLine);
-		}
-		catch (...)
-		{
-			choice = -1;
-		}
-
+		int choice = ParseMenuChoice(choiceLine);
 		if (choice == 0)
 		{
 			cout << "已退出程序。\n";
